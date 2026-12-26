@@ -1,6 +1,9 @@
 name: NinjaSho Release APK
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       verify_emulator_install:
@@ -68,6 +71,7 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/ninjasho-upload.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           ./gradlew :app:assembleRelease --stacktrace
 
@@ -106,8 +110,8 @@ jobs:
           echo "APK SHA-256: $APK_SHA256"
           echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_STEP_SUMMARY"
           echo "### NinjaSho Release Summary" >> "$GITHUB_STEP_SUMMARY"
-          echo "- File: \`NinjaSho-release.apk\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- SHA-256: \`$APK_SHA256\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- File: `NinjaSho-release.apk`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA-256: `$APK_SHA256`" >> "$GITHUB_STEP_SUMMARY"
           "$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK" | head -n 15 >> "$GITHUB_STEP_SUMMARY" || true
 
           echo "=== Verify debuggable=false ==="
