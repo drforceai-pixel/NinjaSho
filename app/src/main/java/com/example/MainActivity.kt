@@ -6,9 +6,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -78,85 +85,112 @@ class MainActivity : ComponentActivity() {
 
                 CompositionLocalProvider(LocalLayoutDirection provides dir) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        when (screen) {
-                            AppScreen.SPLASH -> SplashScreen(
-                                lang = playerData.language,
-                                onFinish = { vm.finishSplash() },
-                            )
-
-                            AppScreen.HOME -> HomeScreen(
-                                data = playerData,
-                                onPlayMode = { mode -> vm.startGame(mode) },
-                                onNavigate = { target -> vm.navigateTo(target) },
-                            )
-
-                            AppScreen.GAME -> GameScreen(
-                                vm = vm,
-                                hud = hud,
-                                data = playerData,
-                                onExitHome = { vm.navigateTo(AppScreen.HOME) },
-                                onRestart = { vm.startGame(hud.mode) },
-                            )
-
-                            AppScreen.GAME_OVER -> {
-                                val resolved = summary ?: GameSummary(
-                                    mode = GameMode.LEVELS,
-                                    score = 0,
-                                    bestScore = playerData.highScoreLevels,
-                                    isNewRecord = false,
-                                    levelReached = 1,
-                                    coinsEarned = 0,
-                                    maxCombo = 0,
-                                    closeCalls = 0,
-                                    propsSliced = 0,
-                                    bossesDefeated = 0,
-                                    hitsLanded = 0,
-                                    throwsMade = 0,
-                                )
-                                GameOverScreen(
-                                    summary = resolved,
+                        AnimatedContent(
+                            targetState = screen,
+                            transitionSpec = {
+                                val enteringGameplay = targetState == AppScreen.GAME || initialState == AppScreen.GAME
+                                val involvingSplash = initialState == AppScreen.SPLASH
+                                val returningHome = targetState == AppScreen.HOME && initialState != AppScreen.SPLASH
+                                when {
+                                    enteringGameplay || involvingSplash -> {
+                                        fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(150, easing = FastOutSlowInEasing))
+                                    }
+                                    returningHome -> {
+                                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                            scaleIn(initialScale = 0.97f, animationSpec = tween(240, easing = FastOutSlowInEasing))) togetherWith
+                                            (fadeOut(tween(200)) + slideOutHorizontally(tween(220)) { it / 10 })
+                                    }
+                                    else -> {
+                                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                            slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 10 }) togetherWith
+                                            fadeOut(tween(180))
+                                    }
+                                }
+                            },
+                            label = "screen_transition",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { activeScreen ->
+                            when (activeScreen) {
+                                AppScreen.SPLASH -> SplashScreen(
                                     lang = playerData.language,
-                                    onPlayAgain = { vm.startGame(resolved.mode) },
-                                    onHome = { vm.navigateTo(AppScreen.HOME) },
+                                    onFinish = { vm.finishSplash() },
+                                )
+
+                                AppScreen.HOME -> HomeScreen(
+                                    data = playerData,
+                                    onPlayMode = { mode -> vm.startGame(mode) },
+                                    onNavigate = { target -> vm.navigateTo(target) },
+                                )
+
+                                AppScreen.GAME -> GameScreen(
+                                    vm = vm,
+                                    hud = hud,
+                                    data = playerData,
+                                    onExitHome = { vm.navigateTo(AppScreen.HOME) },
+                                    onRestart = { vm.startGame(hud.mode) },
+                                )
+
+                                AppScreen.GAME_OVER -> {
+                                    val resolved = summary ?: GameSummary(
+                                        mode = GameMode.LEVELS,
+                                        score = 0,
+                                        bestScore = playerData.highScoreLevels,
+                                        isNewRecord = false,
+                                        levelReached = 1,
+                                        coinsEarned = 0,
+                                        maxCombo = 0,
+                                        closeCalls = 0,
+                                        propsSliced = 0,
+                                        bossesDefeated = 0,
+                                        hitsLanded = 0,
+                                        throwsMade = 0,
+                                    )
+                                    GameOverScreen(
+                                        summary = resolved,
+                                        lang = playerData.language,
+                                        onPlayAgain = { vm.startGame(resolved.mode) },
+                                        onHome = { vm.navigateTo(AppScreen.HOME) },
+                                    )
+                                }
+
+                                AppScreen.SHOP -> ShopScreen(
+                                    data = playerData,
+                                    onBack = { vm.navigateBack() },
+                                    onBuyOrEquipKnife = { vm.buyOrEquipKnife(it) },
+                                    onBuyOrEquipSkin = { vm.buyOrEquipTargetSkin(it) },
+                                    onBuyPowerUp = { vm.buyPowerUp(it) },
+                                )
+
+                                AppScreen.MISSIONS -> MissionsScreen(
+                                    data = playerData,
+                                    onBack = { vm.navigateBack() },
+                                    onClaimDailyBonus = { vm.claimDailyBonus() },
+                                    onClaimMission = { id, reward -> vm.claimMission(id, reward) },
+                                    onClaimAchievement = { vm.claimAchievement(it) },
+                                )
+
+                                AppScreen.STATS -> StatsScreen(
+                                    data = playerData,
+                                    onBack = { vm.navigateBack() },
+                                )
+
+                                AppScreen.SETTINGS -> SettingsScreen(
+                                    data = playerData,
+                                    onBack = { vm.navigateBack() },
+                                    onMusicChange = { vm.setMusicEnabled(it) },
+                                    onSfxChange = { vm.setSfxEnabled(it) },
+                                    onHapticChange = { vm.setHapticEnabled(it) },
+                                    onLanguageChange = { vm.setLanguage(it) },
+                                    onResetTutorial = { vm.resetTutorial() },
+                                    onOpenSupport = { vm.navigateTo(AppScreen.SUPPORT) },
+                                )
+
+                                AppScreen.SUPPORT -> SupportScreen(
+                                    lang = playerData.language,
+                                    onBack = { vm.navigateBack() },
                                 )
                             }
-
-                            AppScreen.SHOP -> ShopScreen(
-                                data = playerData,
-                                onBack = { vm.navigateBack() },
-                                onBuyOrEquipKnife = { vm.buyOrEquipKnife(it) },
-                                onBuyOrEquipSkin = { vm.buyOrEquipTargetSkin(it) },
-                                onBuyPowerUp = { vm.buyPowerUp(it) },
-                            )
-
-                            AppScreen.MISSIONS -> MissionsScreen(
-                                data = playerData,
-                                onBack = { vm.navigateBack() },
-                                onClaimDailyBonus = { vm.claimDailyBonus() },
-                                onClaimMission = { id, reward -> vm.claimMission(id, reward) },
-                                onClaimAchievement = { vm.claimAchievement(it) },
-                            )
-
-                            AppScreen.STATS -> StatsScreen(
-                                data = playerData,
-                                onBack = { vm.navigateBack() },
-                            )
-
-                            AppScreen.SETTINGS -> SettingsScreen(
-                                data = playerData,
-                                onBack = { vm.navigateBack() },
-                                onMusicChange = { vm.setMusicEnabled(it) },
-                                onSfxChange = { vm.setSfxEnabled(it) },
-                                onHapticChange = { vm.setHapticEnabled(it) },
-                                onLanguageChange = { vm.setLanguage(it) },
-                                onResetTutorial = { vm.resetTutorial() },
-                                onOpenSupport = { vm.navigateTo(AppScreen.SUPPORT) },
-                            )
-
-                            AppScreen.SUPPORT -> SupportScreen(
-                                lang = playerData.language,
-                                onBack = { vm.navigateBack() },
-                            )
                         }
 
                         AnimatedVisibility(

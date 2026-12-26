@@ -1,9 +1,6 @@
-name: NinjaSho Final Release APK
+name: NinjaSho Release APK
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       verify_emulator_install:
@@ -21,7 +18,7 @@ permissions:
 jobs:
   build-release:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -36,31 +33,44 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
 
-      - name: Generate one-time release signing key
+      - name: Verify required signing secrets
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          set -euo pipefail
-          STORE_PASSWORD="$(openssl rand -hex 24)"
-          KEY_PASSWORD="$STORE_PASSWORD"
-          KEYSTORE_PATH="$RUNNER_TEMP/ninjasho-release.jks"
-          KEY_ALIAS="ninjasho"
-          keytool -genkeypair -v \
-            -keystore "$KEYSTORE_PATH" \
-            -storetype JKS \
-            -storepass "$STORE_PASSWORD" \
-            -keypass "$KEY_PASSWORD" \
-            -alias "$KEY_ALIAS" \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=DR FORCE, OU=NinjaSho, O=DR FORCE, L=Zurich, ST=Zurich, C=CH"
-          chmod 600 "$KEYSTORE_PATH"
-          {
-            echo "KEYSTORE_PATH=$KEYSTORE_PATH"
-            echo "STORE_PASSWORD=$STORE_PASSWORD"
-            echo "KEY_PASSWORD=$KEY_PASSWORD"
-            echo "KEY_ALIAS=$KEY_ALIAS"
-          } >> "$GITHUB_ENV"
+          MISSING=""
+          [ -z "$SIGNING_KEYSTORE_BASE64" ] && MISSING="$MISSING SIGNING_KEYSTORE_BASE64"
+          [ -z "$STORE_PASSWORD" ] && MISSING="$MISSING STORE_PASSWORD"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING KEY_ALIAS"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Actions secret(s):$MISSING"
+            echo "Set these under: Repository Settings -> Secrets and variables -> Actions -> New repository secret"
+            echo "See docs/RELEASE_SIGNING_GUIDE.md for step-by-step instructions. Do NOT commit keystores or passwords."
+            exit 1
+          fi
+          echo "All four required signing secret names are present (values hidden)."
+
+      - name: Decode & validate permanent signing keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/ninjasho-upload.jks"
+          chmod 600 "$RUNNER_TEMP/ninjasho-upload.jks"
+          if [ ! -s "$RUNNER_TEMP/ninjasho-upload.jks" ]; then
+            echo "::error::Decoded keystore file is empty. Check SIGNING_KEYSTORE_BASE64 formatting."
+            exit 1
+          fi
+          keytool -list \
+            -keystore "$RUNNER_TEMP/ninjasho-upload.jks" \
+            -storepass:env STORE_PASSWORD \
+            -alias "$KEY_ALIAS" >/dev/null
+          echo "Keystore decoded and KEY_ALIAS verified without exposing credentials."
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
@@ -71,20 +81,37 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
 
-      - name: Build signed Release APK
-        run: ./gradlew :app:assembleRelease --stacktrace
-
-      - name: Verify, align and finalize APK
+      - name: Build Release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/ninjasho-upload.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          set -euo pipefail
-          BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/37.0.0"
+          ./gradlew :app:assembleRelease \
+            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+            --stacktrace
+
+      - name: Align, sign (v1+v2+v3) & verify Release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
           RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          test -n "$RAW_APK"
+          if [ -z "$RAW_APK" ]; then
+            echo "::error::Release APK was not generated"
+            exit 1
+          fi
           ALIGNED_APK="$RUNNER_TEMP/NinjaSho-aligned.apk"
           FINAL_APK="NinjaSho-release.apk"
           "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
           "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks "$KEYSTORE_PATH" \
+            --ks "$RUNNER_TEMP/ninjasho-upload.jks" \
             --ks-key-alias "$KEY_ALIAS" \
             --ks-pass "env:STORE_PASSWORD" \
             --key-pass "env:KEY_PASSWORD" \
@@ -93,26 +120,47 @@ jobs:
             --v3-signing-enabled true \
             --out "$FINAL_APK" \
             "$ALIGNED_APK"
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK"
-          "$BUILD_TOOLS_DIR/aapt" dump badging "$FINAL_APK" | head -n 15
+
+          echo "=== Verify APK signature & certificate ==="
+          VERIFY_OUT=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$FINAL_APK")
+          echo "$VERIFY_OUT"
+          CERT_SHA256=$(echo "$VERIFY_OUT" | grep -m1 "SHA-256 digest:" | awk '{print $NF}')
+
+          echo "=== Verify debuggable=false ==="
+          BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$FINAL_APK")
+          if echo "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::Release APK must NOT be debuggable!"
+            exit 1
+          fi
+
+          echo "=== APK size, ABIs & SHA-256 ==="
+          APK_SIZE=$(du -h "$FINAL_APK" | awk '{print $1}')
           APK_SHA256=$(sha256sum "$FINAL_APK" | awk '{print $1}')
+          echo "File: $FINAL_APK ($APK_SIZE)"
+          echo "APK SHA-256: $APK_SHA256"
+          echo "Cert SHA-256: ${CERT_SHA256:-unknown}"
+
           {
-            echo "### NinjaSho Final Release"
-            echo "- APK: NinjaSho-release.apk"
-            echo "- SHA-256: $APK_SHA256"
-            echo "- Package: com.drforce.ninjasho"
-            echo "- Signing: verified v1/v2/v3"
-            echo "- Note: one-time signing key; future updates with a different key will not install over this APK."
+            echo "### NinjaSho Release APK Summary"
+            echo "- File: \`$FINAL_APK\` ($APK_SIZE)"
+            echo "- APK SHA-256: \`$APK_SHA256\`"
+            echo "- Signing Cert SHA-256: \`${CERT_SHA256:-unknown}\`"
+            echo "- Debuggable: \`false\`"
+            echo "- Signing schemes: \`v1, v2, v3 verified\`"
+            echo ""
+            echo "\`\`\`text"
+            echo "$BADGING" | head -n 12
+            echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Cleanup temporary signing material
+      - name: Cleanup keystore from runner
         if: always()
-        run: rm -f "$RUNNER_TEMP/ninjasho-release.jks" "$RUNNER_TEMP/NinjaSho-aligned.apk"
+        run: rm -f "$RUNNER_TEMP/ninjasho-upload.jks" "$RUNNER_TEMP/NinjaSho-aligned.apk"
 
-      - name: Upload final release APK
+      - name: Upload NinjaSho-release.apk Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NinjaSho-final-release
+          name: NinjaSho-release
           path: NinjaSho-release.apk
           if-no-files-found: error
           retention-days: 90
@@ -123,10 +171,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - name: Download final release APK artifact
+      - name: Download release APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: NinjaSho-final-release
+          name: NinjaSho-release
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
