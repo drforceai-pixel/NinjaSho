@@ -1,0 +1,77 @@
+name: NinjaSho Debug APK (No Secrets)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/android-debug-apk.yml'
+      - '**/*.kt'
+      - '**/*.kts'
+      - '**/*.xml'
+      - '**/*.json'
+      - '**/*.properties'
+      - 'gradle/**'
+      - 'gradlew'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+
+      - name: Create temporary Android debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          chmod 600 "$GITHUB_WORKSPACE/debug.keystore"
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify APK exists and inspect package
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$APK" | head -n 12
+          sha256sum "$APK" | tee apk-sha256.txt
+
+      - name: Upload NinjaSho debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NinjaSho-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            apk-sha256.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary debug keystore
+        if: always()
+        run: rm -f "$GITHUB_WORKSPACE/debug.keystore"
