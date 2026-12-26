@@ -1,0 +1,6 @@
+{
+  "name": "NinjaSho",
+  "description": "Arcade knife-throwing game with origami blades, rotating targets, bosses, missions, and bilingual Persian/English support by Dr Force.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
